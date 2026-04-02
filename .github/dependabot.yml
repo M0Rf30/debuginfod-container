@@ -1,0 +1,61 @@
+version: 2
+updates:
+  # Docker: watch the Containerfile so Alpine base-image bumps are proposed regularly.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      # Weekly is usually enough for base-image freshness without noisy PR churn.
+      interval: "weekly"
+      day: "monday"
+      time: "04:00"
+      timezone: "UTC"
+    reviewers:
+      - "M0Rf30"
+    assignees:
+      - "M0Rf30"
+    labels:
+      - "dependencies"
+      - "docker"
+    groups:
+      # Keep normal Docker dependency updates grouped together.
+      docker-version-updates:
+        patterns:
+          - "*"
+        applies-to: version-updates
+      # Security fixes are grouped separately so they can be auto-merged safely.
+      docker-security-updates:
+        patterns:
+          - "*"
+        applies-to: security-updates
+
+  # GitHub Actions: watch workflow action versions in .github/workflows/*.yml.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      # Daily checks reduce lag for CI/security-related action updates.
+      interval: "daily"
+      time: "05:00"
+      timezone: "UTC"
+    reviewers:
+      - "M0Rf30"
+    assignees:
+      - "M0Rf30"
+    labels:
+      - "dependencies"
+      - "github-actions"
+    groups:
+      # Batch routine action bumps into fewer PRs.
+      actions-version-updates:
+        patterns:
+          - "*"
+        applies-to: version-updates
+      # Security-related action updates are isolated and ready for auto-merge policy.
+      actions-security-updates:
+        patterns:
+          - "*"
+        applies-to: security-updates
+
+# Auto-merge note:
+# Dependabot itself does not directly merge PRs from this file.
+# To auto-merge security updates, configure repository auto-merge/rules so
+# Dependabot PRs with security alerts (and your required checks) are merged automatically.

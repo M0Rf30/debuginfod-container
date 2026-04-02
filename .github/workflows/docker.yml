@@ -1,0 +1,114 @@
+name: Docker
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly rebuild every Monday at 03:00 UTC
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+env:
+  IMAGE_NAME: m0rf30/debuginfod
+
+jobs:
+  build-and-publish:
+    name: Build, publish, and scan image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (multi-arch emulation)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract Docker metadata (tags + labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            # latest for default branch (main)
+            type=raw,value=latest,enable={{is_default_branch}}
+            # Semantic Versioning tags from git tags like v1.2.3
+            type=semver,pattern={{version}},value=${{ github.ref_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.ref_name }}
+            type=semver,pattern={{major}},value=${{ github.ref_name }}
+            # Pull request tags: pr-<number>
+            type=ref,event=pr
+            # Weekly/scheduled rebuild tags: nightly-YYYYMMDD
+            type=raw,value=nightly-{{date 'YYYYMMDD'}},enable=${{ github.event_name == 'schedule' }}
+            # Manual dispatch tags: manual-<short-sha>
+            type=sha,prefix=manual-,enable=${{ github.event_name == 'workflow_dispatch' }}
+          labels: |
+            org.opencontainers.image.title=debuginfod
+            org.opencontainers.image.description=debuginfod HTTP server for ELF/DWARF debug artifacts
+            org.opencontainers.image.vendor=M0Rf30
+            org.opencontainers.image.licenses=MIT
+
+      - name: Log in to Docker Hub
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-architecture image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: true
+          sbom: true
+
+      - name: Run Trivy vulnerability scanner (image)
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+          format: sarif
+          output: trivy-results.sarif
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Upload Trivy scan results to GitHub Security tab
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+
+      - name: Build summary
+        run: |
+          echo "### Docker image build summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \\`${{ env.IMAGE_NAME }}\\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tags: \\`${{ steps.meta.outputs.tags }}\\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Labels: \\`${{ steps.meta.outputs.labels }}\\`" >> "$GITHUB_STEP_SUMMARY"
+
+# Required repository secrets:
+# - DOCKERHUB_USERNAME: Docker Hub account name with permission to push to m0rf30/debuginfod
+# - DOCKERHUB_TOKEN: Docker Hub access token (recommended: scoped token, not account password)
+#
+# Notes:
+# - For pull requests from forks, secrets are not exposed by GitHub by default.
+#   In that case, this workflow will still build metadata but skip authenticated push/scan steps.
+# - Keep the Docker Hub repository name lowercase: m0rf30/debuginfod
